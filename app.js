@@ -1,5 +1,5 @@
 import {nextFridayAfter} from './daily-rollover.js?v=20261120-1';
-import {inspectWorkbook,generateWorkbook,nextPeriod,todayKST,displayDate,positiveNumber} from './excel.js?v=20261120-1';
+import {inspectWorkbook,generateWorkbook,nextPeriod,todayKST,displayDate,positiveNumber} from './excel.js?v=20261127-1';
 const $=id=>document.getElementById(id);
 let model=null,source=null,fileName='',loading=false,resultURL=null;
 const fields={mobis:'mobis-price',hunesion:'hunesion-price',hyundai:'hyundai-price',eur:'eur-rate',gbp:'gbp-rate'};

@@ -112,7 +112,7 @@ export function mountMaturityNotices(report = null) {
  if(location.protocol!=='file:')refresh();else show();
  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')show();});
  return {updateFromSheet(source){
-  const rows=[];for(let r=6;r<=23;r++)rows.push({bank:String(source.value(`B${r}`)||''),type:String(source.value(`C${r}`)||''),account:String(source.value(`D${r}`)||''),current:source.value(`H${r}`),note:String(source.value(`I${r}`)||'')});
+  const rows=[];for(const r of source.layout?.accounts.map(a=>a.row)||[])rows.push({bank:String(source.value(`B${r}`)||''),type:String(source.value(`C${r}`)||''),account:String(source.value(`D${r}`)||''),current:source.value(`H${r}`),note:String(source.value(`I${r}`)||'')});
   if(source.ready)update({end:source.end,deposits:depositsFromRows(rows)});
  }};
 }

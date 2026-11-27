@@ -1,5 +1,5 @@
 import {installEvidenceView} from './evidence.js?v=20261023-6';
-import {installReportPrint,historyForPeriod} from './print-report.js?v=20261023-6';
+import {installReportPrint,historyForPeriod} from './print-report.js?v=20261127-1';
 const escapeText=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const nf=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:0});
 const decimal=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:2});
@@ -54,4 +54,3 @@ function chart(points,label){
  const ticks=[lo,(lo+hi)/2,hi];const first=points[0],last=points.at(-1),change=last.value-first.value;
  return`<div class="chart-summary"><strong>${amount(last.value)}<small>원</small></strong><span class="${color(change)}">기간 증감 ${signed(change)}원</span></div><svg class="trend-chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="${e(label)} ${first.date}부터 ${last.date}까지 추이"><title>${e(label)} 추이. ${amount(first.value)}원에서 ${amount(last.value)}원</title>${ticks.map(v=>`<line x1="${left}" y1="${y(v)}" x2="${w-right}" y2="${y(v)}" stroke="#e8edf3"/><text x="${left-8}" y="${y(v)+4}" text-anchor="end">${decimal.format(v/1e8)}</text>`).join('')}<text x="5" y="11">억원</text><path d="${path} L${x(points.length-1)},${baseline} L${left},${baseline} Z" fill="#e9f0ff"/><path d="${path}" fill="none" stroke="#285ac5" stroke-width="2.5"/>${points.map((p,i)=>`<circle cx="${x(i)}" cy="${y(p.value)}" r="${i===points.length-1?4:3}" fill="#285ac5"><title>${p.date}: ${amount(p.value)}원</title></circle>`).join('')}<text x="${left}" y="${h-10}">${first.date.slice(5)}</text><text x="${w-right}" y="${h-10}" text-anchor="end">${last.date.slice(5)}</text></svg><p class="chart-period">${date(first.date)} ~ ${date(last.date)} · 최근 ${points.length}개 시점</p><details class="chart-values"><summary>시점별 금액</summary><div>${points.map(p=>`<p><span>${date(p.date)}</span><strong>${amount(p.value)}원</strong></p>`).join('')}</div></details>`;
 }
-

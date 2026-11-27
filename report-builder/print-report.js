@@ -52,7 +52,7 @@ function pBars(points){
 }
 export function makePrintPages(report){
  const sums=Object.fromEntries(report.summary.map(s=>[s.key,s])),hist=historyForPeriod(report.history,report.end),totalHist=historyForPeriod(report.totalHistory?.length?report.totalHistory:report.history,report.end,3),stocks=report.stocks.filter(s=>s.quantity!==null),deposit=report.stocks.filter(s=>s.quantity===null),stockPrevious=stocks.reduce((n,s)=>n+s.previous,0),stockCurrent=stocks.reduce((n,s)=>n+s.current,0);
- const short=row=>row.currency==='KRW'&&(/신탁|예금/.test(row.type)||row.id==='account-23');
+ const short=row=>row.currency==='KRW'&&(/신탁|예금/.test(row.type));
  const ordinary=report.rows.filter(r=>r.currency==='KRW'&&!short(r)),term=report.rows.filter(short),foreign=report.rows.filter(r=>r.currency!=='KRW');
  const total=rows=>({previous:rows.reduce((n,s)=>n+s.previous,0),current:rows.reduce((n,s)=>n+s.current,0)}),a=total(ordinary),b=total(term);
  const rows=[['보통예금',a],['단기금융상품',b],['원화 현금 및 예금',sums.cash,'subtotal'],['외화예금 (원화환산)',sums.foreign],['주식 평가액',{previous:stockPrevious,current:stockCurrent}],['증권 예수금',total(deposit)],['주식 및 증권계좌',sums.stocks,'subtotal'],['자산 총계',sums.assets,'grand']];
@@ -82,4 +82,3 @@ export function installReportPrint(root,report){
  const after=()=>document.body.classList.remove('treasury-printing');window.addEventListener('afterprint',after);
  return()=>{paper.remove();toolbar.remove();after();window.removeEventListener('beforeprint',before);window.removeEventListener('afterprint',after);};
 }
-

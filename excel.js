@@ -1,3 +1,4 @@
+import {discoverWeeklyLayout} from './weekly-layout.js?v=20261127-1';
 import {addDailyWorksheet} from './daily-rollover.js?v=20261120-1';
 // Workbook values, formulas and styles remain in their original OOXML package.
 const S='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
@@ -30,16 +31,14 @@ export async function inspectWorkbook(buffer){
  for(const sheet of worksheets){
   const relationship=all(rels,'Relationship',P).find(r=>r.getAttribute('Id')===sheet.getAttributeNS(R,'id'));
   if(!relationship)continue;const path=pathFrom('xl/workbook.xml',relationship.getAttribute('Target'));
-  const doc=parse(await read(path));const cells=new Map(all(doc,'c').map(c=>[c.getAttribute('r'),c]));
+  const doc=parse(await read(path));const cells=new Map(all(doc,'c').filter(c=>Array.from(c.children).some(n=>['v','f','is'].includes(n.localName))).map(c=>[c.getAttribute('r'),c]));
   const value=ref=>{const c=cells.get(ref);if(!c)return null;const t=c.getAttribute('t'),v=direct(c,'v');if(t==='s')return strings[Number(v?.textContent)];if(t==='inlineStr')return all(c,'t').map(t=>t.textContent).join('');if(t==='str'||t==='e')return v?.textContent??'';if(!v||v.textContent==='')return null;const n=Number(v.textContent);return Number.isFinite(n)?n:null;};
   if(normalized(value('B1'))!=='주간자금현황')continue;
   const dates=period(value('B2'));if(!dates)continue;
-  if(normalized(value('E5'))!=='주초잔액'||normalized(value('H5'))!=='주말잔액'||normalized(value('E44'))!=='이전주'||normalized(value('F44'))!=='금주')continue;
-  const companies=[value('B35'),value('B36'),value('B37')].map(normalized);
-  if(companies.join(',')!=='모비스,휴네시온,현대차')continue;
-  const required=[...Array.from({length:26},(_,i)=>`H${i+6}`),...Array.from({length:5},(_,i)=>`G${i+35}`),'G40',...Array.from({length:4},(_,i)=>`F${i+45}`),'D35','D36','D37'];
+  const layout=discoverWeeklyLayout({cells,value});if(!layout)continue;
+  const required=layout.required;
   const missing=required.filter(ref=>typeof value(ref)!=='number');
-  reports.push({name:sheet.getAttribute('name'),path,doc,cells,value,...dates,ready:!missing.length,missing});
+  reports.push({name:sheet.getAttribute('name'),path,doc,cells,value,layout,...dates,ready:!missing.length,missing});
  }
  if(!reports.length)throw Error('모비스 주간자금현황 시트를 찾지 못했습니다. 기존 양식의 .xlsx 파일을 선택하세요.');
  reports.sort((a,b)=>b.end.localeCompare(a.end));
@@ -57,7 +56,7 @@ export async function readWorkbookSheet(model,name){
  if(!sheet)throw Error(`시트를 찾지 못했습니다: ${name}`);
  const rel=all(model.rels,'Relationship',P).find(r=>r.getAttribute('Id')===sheet.getAttributeNS(R,'id'));
  const doc=parse(await model.read(pathFrom('xl/workbook.xml',rel.getAttribute('Target'))));
- const cells=new Map(all(doc,'c').map(c=>[c.getAttribute('r'),c]));
+ const cells=new Map(all(doc,'c').filter(c=>Array.from(c.children).some(n=>['v','f','is'].includes(n.localName))).map(c=>[c.getAttribute('r'),c]));
  const value=ref=>{const c=cells.get(ref);if(!c)return null;const t=c.getAttribute('t'),v=direct(c,'v');if(t==='s')return model.strings[Number(v?.textContent)];if(t==='inlineStr')return all(c,'t').map(t=>t.textContent).join('');if(t==='str'||t==='e')return v?.textContent??'';if(!v||v.textContent==='')return null;const n=Number(v.textContent);return Number.isFinite(n)?n:null;};
  return {name,cells,value,mergedRanges:all(doc,'mergeCell').map(c=>c.getAttribute('ref'))};
 }
@@ -77,28 +76,35 @@ export async function generateWorkbook(model,source,inputs){
  // Carry the prior week's cached amount as a fixed number, not a cross-sheet formula.
  const prev=(to,from)=>set(to,source.value(from));
  set('B2',`${displayDate(dates.start)} ~ ${displayDate(dates.end)}`);
- for(let r=6;r<=23;r++){prev(`E${r}`,`H${r}`);set(`F${r}`,null);set(`G${r}`,null);set(`H${r}`,number(`E${r}`),`=E${r}+F${r}-G${r}`);}
- for(let r=24;r<=31;r++)prev(`E${r}`,`H${r}`);
- const krRows=[6,7,8,9,11,12,13,14,15,16,17,18,21,22,23];
- for(const col of ['F','G','H']){
-  set(`${col}24`,sum(...krRows.map(r=>`${col}${r}`)),`=SUM(${col}6:${col}9,${col}11:${col}18,${col}21:${col}23)`);
-  set(`${col}25`,sum(`${col}10`,`${col}19`),`=${col}10+${col}19`);
-  set(`${col}26`,number(`${col}20`),`=${col}20`);
-  for(let r=27;r<=29;r++)set(`${col}${r}`,number(`${col}${r-3}`),`=${col}${r-3}`);
+ const layout=source.layout||discoverWeeklyLayout(source);
+ const refAt=(col,row)=>col+row;
+ for(const {row:r} of layout.accounts){prev(`E${r}`,`H${r}`);set(`F${r}`,null);set(`G${r}`,null);set(`H${r}`,number(`E${r}`),`=E${r}+F${r}-G${r}`);}
+ const totalRows=[...new Set([...Object.values(layout.subtotal),...Object.values(layout.groupRows),layout.foreign,layout.cashForeign])];
+ for(const r of totalRows)prev(`E${r}`,`H${r}`);
+ for(const col of ['F','G','H'])for(const currency of ['KRW','EUR','GBP']){
+  const refs=layout.accounts.filter(a=>a.currency===currency).map(a=>col+a.row),r=layout.subtotal[currency],group=layout.groupRows[currency];
+  set(col+r,sum(...refs),`=SUM(${refs.join(',')||'0'})`);
+  set(col+group,number(col+r),`=${col}${r}`);
  }
- set('I19',fx[0]);set('I20',fx[1]);
- set('H30',number('H25')*fx[0]+number('H26')*fx[1],'=IF(COUNT(I19:I20)<2,"",H25*I19+H26*I20)');
- set('H31',sum('H27','H30'),'=IF(H30="","",H27+H30)');
- for(let r=35;r<=39;r++)prev(`F${r}`,`G${r}`);
- for(let i=0;i<3;i++){const r=i+35;set(`E${r}`,prices[i]);set(`G${r}`,number(`D${r}`)*prices[i],`=IF(OR(D${r}="",E${r}=""),"",D${r}*E${r})`);set(`H${r}`,number(`G${r}`)-number(`F${r}`),`=IF(G${r}="","",G${r}-F${r})`);set(`I${r}`,`${+dates.end.slice(5,7)}.${+dates.end.slice(8,10)} 기준`);}
- prev('G38','G38');set('H38',number('G38')-number('F38'),'=IF(G38="","",G38-F38)');
- set('G39',sum('G35','G36','G37','G38'),'=IF(COUNT(G35:G38)<4,"",SUM(G35:G38))');set('H39',number('G39')-number('F39'),'=IF(G39="","",G39-F39)');
- prev('F40','G40');set('G40',sum('H31','G39'),'=IF(OR(H31="",G39=""),"",SUM(H31,G39))');set('H40',number('G40')-number('F40'),'=IF(G40="","",G40-F40)');
- for(let r=45;r<=48;r++)prev(`E${r}`,`F${r}`);
- for(const [address,from] of [['F45','H27'],['F46','H30'],['F47','G39']])set(address,number(from),`=IF(${from}="","",${from})`);
- set('F48',sum('F45','F46','F47'),'=IF(COUNT(F45:F47)<3,"",SUM(F45:F47))');
- for(let r=45;r<=48;r++)set(`G${r}`,number(`F${r}`)-number(`E${r}`),`=IF(F${r}="","",F${r}-E${r})`);
- set('E51',Math.abs(number('E48')-number('F40'))<.01,'=ABS(E48-F40)<0.01');set('F51',Math.abs(number('F48')-number('G40'))<.01,'=IF(F48="","",ABS(F48-G40)<0.01)');set('G51',Math.abs(number('H40')-number('G48'))<.01,'=IF(G48="","",ABS(H40-G48)<0.01)');
+ set('I'+layout.fx.EUR,fx[0]);set('I'+layout.fx.GBP,fx[1]);
+ const euros='H'+layout.subtotal.EUR,pounds='H'+layout.subtotal.GBP;
+ set('H'+layout.foreign,number(euros)*fx[0]+number(pounds)*fx[1],`=${euros}*I${layout.fx.EUR}+${pounds}*I${layout.fx.GBP}`);
+ set('H'+layout.cashForeign,sum('H'+layout.groupRows.KRW,'H'+layout.foreign),`=H${layout.groupRows.KRW}+H${layout.foreign}`);
+ for(const r of [...layout.stocks,layout.stockTotal])prev(`F${r}`,`G${r}`);
+ for(let i=0;i<3;i++){const r=layout.companies[i];set(`E${r}`,prices[i]);set(`G${r}`,number(`D${r}`)*prices[i],`=IF(OR(D${r}="",E${r}=""),"",D${r}*E${r})`);set(`I${r}`,`${+dates.end.slice(5,7)}.${+dates.end.slice(8,10)} 기준`);}
+ for(const r of layout.stocks){if(!layout.companies.includes(r))prev('G'+r,'G'+r);set('H'+r,number('G'+r)-number('F'+r),`=G${r}-F${r}`);}
+ const stockRefs=layout.stocks.map(r=>'G'+r);
+ set('G'+layout.stockTotal,sum(...stockRefs),`=SUM(${stockRefs.join(',')})`);
+ set('H'+layout.stockTotal,number('G'+layout.stockTotal)-number('F'+layout.stockTotal),`=G${layout.stockTotal}-F${layout.stockTotal}`);
+ prev('F'+layout.totalAssets,'G'+layout.totalAssets);
+ set('G'+layout.totalAssets,sum('H'+layout.cashForeign,'G'+layout.stockTotal),`=H${layout.cashForeign}+G${layout.stockTotal}`);
+ set('H'+layout.totalAssets,number('G'+layout.totalAssets)-number('F'+layout.totalAssets),`=G${layout.totalAssets}-F${layout.totalAssets}`);
+ for(const r of Object.values(layout.summary))prev('E'+r,'F'+r);
+ for(const [key,from]of [['cash','H'+layout.groupRows.KRW],['foreign','H'+layout.foreign],['stocks','G'+layout.stockTotal]])set('F'+layout.summary[key],number(from),'='+from);
+ const sr=layout.summary,summaryRefs=[sr.cash,sr.foreign,sr.stocks].map(r=>'F'+r);
+ set('F'+sr.assets,sum(...summaryRefs),`=SUM(${summaryRefs.join(',')})`);
+ for(const r of Object.values(sr))set('G'+r,number('F'+r)-number('E'+r),`=F${r}-E${r}`);
+ if(layout.check){const r=layout.check;set('E'+r,Math.abs(number('E'+sr.assets)-number('F'+layout.totalAssets))<.01,`=ABS(E${sr.assets}-F${layout.totalAssets})<0.01`);set('F'+r,Math.abs(number('F'+sr.assets)-number('G'+layout.totalAssets))<.01,`=ABS(F${sr.assets}-G${layout.totalAssets})<0.01`);set('G'+r,Math.abs(number('H'+layout.totalAssets)-number('G'+sr.assets))<.01,`=ABS(H${layout.totalAssets}-G${sr.assets})<0.01`);}
  // The copied worksheet may contain other formulas pointing to an older weekly tab.
  // Freeze those inherited links at their cached values, while retaining formulas
  // that calculate within the new week as the user fills in transactions.
@@ -109,7 +115,7 @@ export async function generateWorkbook(model,source,inputs){
   // Existing cached <v> stays in place; no prior worksheet is needed to open this tab.
  }
  // Validate all carried balances before changing the package structure.
- const carried=[...Array.from({length:26},(_,i)=>[`E${i+6}`,`H${i+6}`]),...Array.from({length:5},(_,i)=>[`F${i+35}`,`G${i+35}`]),['F40','G40'],...Array.from({length:4},(_,i)=>[`E${i+45}`,`F${i+45}`])];
+ const carried=[...layout.accounts.map(a=>['E'+a.row,'H'+a.row]),...totalRows.map(r=>['E'+r,'H'+r]),...[...layout.stocks,layout.stockTotal,layout.totalAssets].map(r=>['F'+r,'G'+r]),...Object.values(layout.summary).map(r=>['E'+r,'F'+r])];
  for(const [to,from] of carried)if(Math.abs(number(to)-source.value(from))>.01)throw Error(`전주 금액을 확인할 수 없습니다 (${to}).`);
  const workbook=parse(await model.read('xl/workbook.xml')),rels=parse(await model.read('xl/_rels/workbook.xml.rels')),contentTypes=parse(await model.read('[Content_Types].xml'));
  const sheets=all(workbook,'sheets')[0],oldSheets=all(workbook,'sheet');
@@ -147,5 +153,5 @@ export async function generateWorkbook(model,source,inputs){
  for(const r of all(rels,'Relationship',P))if(r.getAttribute('Type')===R+'/calcChain'){const path=pathFrom('xl/workbook.xml',r.getAttribute('Target'));zip.remove(path);r.remove();for(const item of all(contentTypes,'Override',C))if(item.getAttribute('PartName')==='/'+path)item.remove();}
  zip.file(newPath,serialize(doc));zip.file('xl/workbook.xml',serialize(workbook));zip.file('xl/_rels/workbook.xml.rels',serialize(rels));zip.file('[Content_Types].xml',serialize(contentTypes));
  const buffer=await zip.generateAsync({type:'uint8array',compression:'DEFLATE',compressionOptions:{level:6}});
- return {buffer,...dates,daily,carriedCount:carried.length,summary:{previousAssets:number('E48'),currentAssets:number('F48'),stocks:number('G39'),foreignCurrency:number('H30')}};
+ return {buffer,...dates,daily,carriedCount:carried.length,summary:{previousAssets:number('E'+layout.summary.assets),currentAssets:number('F'+layout.summary.assets),stocks:number('G'+layout.stockTotal),foreignCurrency:number('H'+layout.foreign)}};
 }

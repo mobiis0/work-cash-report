@@ -1,5 +1,6 @@
-import {historyForPeriod} from './print-report.js?v=20261023-6';
-import {inspectWorkbook as inspectExcelWorkbook,readWorkbookSheet} from '../excel.js?v=20261002-5';
+import {discoverWeeklyLayout} from '../weekly-layout.js?v=20261127-1';
+import {historyForPeriod} from './print-report.js?v=20261127-1';
+import {inspectWorkbook as inspectExcelWorkbook,readWorkbookSheet} from '../excel.js?v=20261127-1';
 export async function inspectWorkbook(buffer){
  const model=await inspectExcelWorkbook(buffer);
  const sheets=await Promise.all(model.sheetNames.map(name=>readWorkbookSheet(model,name)));
@@ -146,8 +147,8 @@ export async function graphHistory(model,name,report,summary,warnings){
  }else warnings.push('그래프 시트가 없어 이전주와 금주 두 시점만 표시합니다.');
  history.sort((a,b)=>a.date.localeCompare(b.date));
  const previousDate=new Date(Date.parse(report.start+'T00:00:00Z')-86400000).toISOString().slice(0,10);
- if(!history.some(p=>p.date===previousDate))history.push({date:previousDate,...Object.fromEntries(summary.map(s=>[s.key,s.previous])),source:`${report.name}!E45:E48`});
- const current={date:report.end,...Object.fromEntries(summary.map(s=>[s.key,s.current])),source:`${report.name}!F45:F48`};
+ if(!history.some(p=>p.date===previousDate))history.push({date:previousDate,...Object.fromEntries(summary.map(s=>[s.key,s.previous])),source:`${report.name}!E${report.layout?.summary?.cash||report.summaryRows?.cash||45}:E${report.layout?.summary?.assets||report.summaryRows?.assets||48}`});
+ const current={date:report.end,...Object.fromEntries(summary.map(s=>[s.key,s.current])),source:`${report.name}!F${report.layout?.summary?.cash||report.summaryRows?.cash||45}:F${report.layout?.summary?.assets||report.summaryRows?.assets||48}`};
  const i=history.findIndex(p=>p.date===report.end);if(i>=0){if(categories.some(k=>Math.abs(history[i][k]-current[k])>1))warnings.push('그래프의 금주 금액이 주간표와 달라 주간표의 최신 금액으로 갱신했습니다.');history[i]=current;}else history.push(current);
  return historyForPeriod(history,report.end,3);
 }
@@ -162,30 +163,30 @@ export function updateThreeYearTotals(points,report,summary,warnings){
  if(matches.some(p=>Math.abs(p.assets-current)>500001))warnings.push('3년 총계 그래프의 금주 금액이 주간표와 달라 주간표의 최신 금액으로 갱신했습니다.');
  if(matches.length>1)warnings.push(`3년 총계 그래프의 금주 날짜 중복 ${matches.length-1}개를 정리했습니다.`);
  const history=points.filter(p=>!(p.date===report.end&&p.exactDate));
- history.push({date:report.end,label:report.end,exactDate:true,assets:current,source:`${report.name}!F48`});
+ history.push({date:report.end,label:report.end,exactDate:true,assets:current,source:`${report.name}!F${report.layout?.summary?.assets||report.summaryRows?.assets||48}`});
  return historyForPeriod(history,report.end,3);
 }
 export async function buildReport(model,source,{dailySheet='',graphSheet='',fileName=''}={}){
  const v=source.value,warnings=[];
  if(!source.ready)throw Error('선택한 주간 시트의 금주 금액이 미완성입니다. Excel에서 금액을 입력하고 저장하세요.');
- const rows=[];for(let r=6;r<=23;r++)rows.push({id:`account-${r}`,bank:String(v(`B${r}`)??''),type:String(v(`C${r}`)??''),account:accountMask(v(`D${r}`)),previous:number(v(`E${r}`)),in:number(v(`F${r}`)),out:number(v(`G${r}`)),current:number(v(`H${r}`)),note:r===19?`EUR ${rate(number(v('I19')))}`:r===20?`GBP ${rate(number(v('I20')))}`:String(v(`I${r}`)??''),currency:r===10||r===19?'EUR':r===20?'GBP':'KRW'});
+ const layout=source.layout||discoverWeeklyLayout(source);
+ if(!layout)throw Error('계좌·주식·총계의 항목명을 확인할 수 없습니다.');
+ const rows=layout.accounts.map(({row:r,currency})=>({id:`account-${r}`,bank:String(v(`B${r}`)??''),type:String(v(`C${r}`)??''),account:accountMask(v(`D${r}`)),previous:number(v(`E${r}`)),in:number(v(`F${r}`)),out:number(v(`G${r}`)),current:number(v(`H${r}`)),note:layout.fx[currency]===r?`${currency} ${rate(number(v('I'+r)))}`:String(v(`I${r}`)??''),currency}));
  const dailyLedger=await readDailyLedger(model,dailySheet,source),transactions=ledgerTransactions(dailyLedger);attachTransactions(rows,transactions,warnings);
  if(dailySheet&&!dailyLedger.days.length)warnings.push('보고기간에 해당하는 일일내역 구간을 찾지 못했습니다. 일일 시트와 날짜를 확인하세요.');
- const stocks=[];for(let r=35;r<=38;r++)stocks.push({name:String(v(`B${r}`)??''),broker:String(v(`C${r}`)??''),quantity:num(v(`D${r}`)),price:num(v(`E${r}`)),previous:number(v(`F${r}`)),current:number(v(`G${r}`)),change:number(v(`H${r}`)),note:String(v(`I${r}`)??'')});
- const summary=[45,46,47,48].map((r,i)=>({key:categories[i],label:['현금','외화','주식','자산 총계'][i],previous:number(v(`E${r}`)),current:number(v(`F${r}`)),change:number(v(`G${r}`))}));
- const subtotal=[24,25,26,30,31].map(r=>({label:r===24?'원화 소계':r===25?'유로 소계':r===26?'파운드 소계':r===30?'외화 합계 (원화 환산)':'현금·외화 합계',previous:number(v(`E${r}`)),in:r<=26?number(v(`F${r}`)):null,out:r<=26?number(v(`G${r}`)):null,current:number(v(`H${r}`)),currency:r===25?'EUR':r===26?'GBP':'KRW',key:r===24?'cash':r===30?'foreign':r===31?'cashForeign':null}));
+ const stocks=layout.stocks.map(r=>({name:String(v(`B${r}`)??''),broker:String(v(`C${r}`)??''),quantity:num(v(`D${r}`)),price:num(v(`E${r}`)),previous:number(v(`F${r}`)),current:number(v(`G${r}`)),change:number(v(`H${r}`)),note:String(v(`I${r}`)??'')}));
+ const summary=categories.map((key,i)=>{const r=layout.summary[key];return{key,label:['현금','외화','주식','자산 총계'][i],previous:number(v(`E${r}`)),current:number(v(`F${r}`)),change:number(v(`G${r}`))};});
+ const subtotal=[{row:layout.subtotal.KRW,label:'원화 소계',currency:'KRW',key:'cash',flows:true},{row:layout.subtotal.EUR,label:'유로 소계',currency:'EUR',flows:true},{row:layout.subtotal.GBP,label:'파운드 소계',currency:'GBP',flows:true},{row:layout.foreign,label:'외화 합계 (원화 환산)',currency:'KRW',key:'foreign'},{row:layout.cashForeign,label:'현금·외화 합계',currency:'KRW',key:'cashForeign'}].map(({row:r,...spec})=>({...spec,previous:number(v(`E${r}`)),in:spec.flows?number(v(`F${r}`)):null,out:spec.flows?number(v(`G${r}`)):null,current:number(v(`H${r}`))}));
  const history=await graphHistory(model,graphSheet,source,summary,warnings);
  const originalTotals=graphSheet?parseThreeYearTotals(await readWorkbookSheet(model,graphSheet),source.end):[];
  const totalHistory=updateThreeYearTotals(originalTotals,source,summary,warnings);
  if(Math.abs(summary[0].current+summary[1].current+summary[2].current-summary[3].current)>1)throw Error('자금 총액비교 현황의 구성금액과 자산 총계가 일치하지 않습니다.');
- return {version:1,title:'주간 자금현황',company:'모비스',sheet:source.name,start:source.start,end:source.end,updatedAt:new Date().toISOString(),source:{weekly:source.name,daily:dailySheet,graph:graphSheet,fileName},rows,subtotal,stocks,stockTotal:{previous:number(v('F39')),current:number(v('G39')),change:number(v('H39'))},summary,history,totalHistory,dailyLedger,warnings:[...new Set(warnings)],privacy:'계좌번호는 끝 4자리만 표시합니다. 일일내역의 거래처와 내용은 원문대로 표시합니다.'};
+ return {version:1,title:'주간 자금현황',company:'모비스',sheet:source.name,start:source.start,end:source.end,updatedAt:new Date().toISOString(),source:{weekly:source.name,daily:dailySheet,graph:graphSheet,fileName},summaryRows:layout.summary,rows,subtotal,stocks,stockTotal:{previous:number(v('F'+layout.stockTotal)),current:number(v('G'+layout.stockTotal)),change:number(v('H'+layout.stockTotal))},summary,history,totalHistory,dailyLedger,warnings:[...new Set(warnings)],privacy:'계좌번호는 끝 4자리만 표시합니다. 일일내역의 거래처와 내용은 원문대로 표시합니다.'};
 }
 export function validateReport(report){
- if(report?.version!==1||!Array.isArray(report.rows)||report.rows.length!==18||!Array.isArray(report.summary)||report.summary.length!==4||!Array.isArray(report.history))throw Error('게시 파일 형식이 올바르지 않습니다. 갱신 화면에서 다시 생성하세요.');
+ if(report?.version!==1||!Array.isArray(report.rows)||report.rows.length<1||report.rows.length>500||!Array.isArray(report.summary)||report.summary.length!==4||!Array.isArray(report.history))throw Error('게시 파일 형식이 올바르지 않습니다. 갱신 화면에서 다시 생성하세요.');
  if(!/^\d{4}-\d{2}-\d{2}$/.test(report.start)||!/^\d{4}-\d{2}-\d{2}$/.test(report.end))throw Error('보고기간을 확인하세요.');
  for(const row of report.rows)for(const k of ['previous','in','out','current'])if(num(row[k])===null)throw Error('계좌 금액이 올바르지 않습니다.');
  for(const s of report.summary)for(const k of ['previous','current','change'])if(num(s[k])===null)throw Error('총계 금액이 올바르지 않습니다.');
  return report;
 }
-
-
