@@ -717,18 +717,21 @@ function dueNotices(deposits, today, seen = {}, includeSeen = false) {
 function mountMaturityNotices(report = null) {
  const STORE = report ? 'mobiis.cash.report-maturity.v1' : 'mobiis.cash.maturity.v1';
  const SEEN = report ? 'mobiis.cash.report-maturity.seen.v1' : 'mobiis.cash.maturity.seen.v1';
+ const reportNotice = report?.end === '2026-12-04' ? 'NH투자증권 홈페이지 해킹으로 인한 점검으로, 주식수와 예수금은 전주(11/27) 기준입니다.' : '';
+ let reportNoticeDismissed = false;
  let data = seed;
  const cached = read(STORE,null);
  if (cached && /^\d{4}-\d{2}-\d{2}$/.test(cached.end) && Array.isArray(cached.deposits) && cached.end>=data.end) data=cached;
  const style = document.createElement('style');
  style.textContent = `.maturity-popup{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:1500;width:500px;max-height:calc(100dvh - 32px);overflow:auto;max-width:calc(100vw - 32px);box-sizing:border-box;background:#fff;border:1px solid #e6b4b4;border-left:4px solid #c73535;border-radius:9px;box-shadow:0 8px 30px #1d355529;padding:15px 38px 13px 17px;color:#2e4566;font-family:inherit}.maturity-popup[hidden]{display:none}.maturity-popup h2{font-size:13px;margin:0 0 7px}.maturity-popup p{font-size:12px;line-height:1.7;margin:0 0 7px;overflow-wrap:anywhere}.maturity-popup p:last-child{margin-bottom:0}.maturity-close{position:absolute;right:10px;top:8px;background:none;border:0;font-size:23px;color:#7384a0;cursor:pointer}.maturity-open{background:none;border:0;color:#687b98;font:inherit;font-size:11px;cursor:pointer;padding:0}.maturity-popup section+section{margin-top:12px}.maturity-foot{font-size:10px!important;color:#8b99ad;margin-top:9px!important}@media print{.maturity-popup,.maturity-open{display:none!important}}`;
  document.head.append(style);
- const popup=document.createElement('aside');popup.className='maturity-popup';popup.hidden=true;popup.setAttribute('role','dialog');popup.setAttribute('aria-label','예금 만기 안내');
+ const popup=document.createElement('aside');popup.className='maturity-popup';popup.hidden=true;popup.setAttribute('role','dialog');popup.setAttribute('aria-label',reportNotice?'보고서 안내':'예금 만기 안내');
  const close=document.createElement('button');close.className='maturity-close';close.type='button';close.textContent='×';close.setAttribute('aria-label','안내 확인 후 닫기');
  const body=document.createElement('div');popup.append(close,body);document.body.append(popup);
- const opener=document.createElement('button');opener.className='maturity-open';opener.type='button';opener.textContent='만기 안내';opener.setAttribute('aria-expanded','false');if(report){opener.style.cssText='position:fixed;right:24px;bottom:18px;z-index:1400;background:#fff;border:1px solid #cfdaeb;border-radius:6px;padding:8px 12px';document.body.append(opener);}else document.querySelector('.builder-header nav')?.append(opener);
+ const opener=document.createElement('button');opener.className='maturity-open';opener.type='button';opener.textContent=reportNotice?'보고서 안내':'만기 안내';opener.setAttribute('aria-expanded','false');if(report){opener.style.cssText='position:fixed;right:24px;bottom:18px;z-index:1400;background:#fff;border:1px solid #cfdaeb;border-radius:6px;padding:8px 12px';document.body.append(opener);}else document.querySelector('.builder-header nav')?.append(opener);
  let displayed=[];
  function dismiss() {
+  reportNoticeDismissed = true;
   const seen=read(SEEN,{});
   for(const item of displayed) for(const key of item.ackKeys) seen[key]=true;
   write(SEEN,seen);popup.hidden=true;opener.setAttribute('aria-expanded','false');
@@ -738,6 +741,8 @@ function mountMaturityNotices(report = null) {
   if(!manual&&!popup.hidden&&!refreshVisible)return;
   displayed=dueNotices(data.deposits,koreaToday(),read(SEEN,{}),manual);
   body.replaceChildren();
+  const showReportNotice = reportNotice && (manual || !reportNoticeDismissed);
+  if(showReportNotice){const section=document.createElement('section'),heading=document.createElement('h2'),text=document.createElement('p');heading.textContent='12월 4일 보고서 안내';text.textContent=reportNotice;section.append(heading,text);body.append(section);}
   for(const title of new Set(displayed.map(item=>item.title))) {
    const section=document.createElement('section'),heading=document.createElement('h2');heading.textContent=title;section.append(heading);
    for(const item of displayed.filter(item=>item.title===title)) {
@@ -747,8 +752,8 @@ function mountMaturityNotices(report = null) {
    }
    body.append(section);
   }
-  if(manual&&!displayed.length){const text=document.createElement('p');text.textContent='이번 달 또는 다음 주에 만기 예정인 예금이 없습니다.';body.append(text);}
-  popup.hidden=!displayed.length&&!manual;opener.setAttribute('aria-expanded',String(!popup.hidden));
+  if(manual&&!displayed.length&&!showReportNotice){const text=document.createElement('p');text.textContent='이번 달 또는 다음 주에 만기 예정인 예금이 없습니다.';body.append(text);}
+  popup.hidden=!displayed.length&&!manual&&!showReportNotice;opener.setAttribute('aria-expanded',String(!popup.hidden));
   if(manual)close.focus();
  }
  close.addEventListener('click',dismiss);
