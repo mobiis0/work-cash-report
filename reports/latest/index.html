@@ -717,7 +717,7 @@ function dueNotices(deposits, today, seen = {}, includeSeen = false) {
 function mountMaturityNotices(report = null) {
  const STORE = report ? 'mobiis.cash.report-maturity.v1' : 'mobiis.cash.maturity.v1';
  const SEEN = report ? 'mobiis.cash.report-maturity.seen.v1' : 'mobiis.cash.maturity.seen.v1';
- const reportNotice = report?.end === '2026-12-04' ? 'NH투자증권 홈페이지 해킹으로 인한 점검으로, 주식수와 예수금은 전주(11/27) 기준입니다.' : '';
+ const reportNotice = report?.end === '2026-12-04' ? 'NH투자증권 홈페이지 점검으로 인한 일시 중단으로, 예수금과 주식수는 전주(11/27) 기준입니다.' : '';
  let reportNoticeDismissed = false;
  let data = seed;
  const cached = read(STORE,null);
