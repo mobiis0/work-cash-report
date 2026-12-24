@@ -1,5 +1,5 @@
-import {nextFridayAfter} from './daily-rollover.js?v=20261120-1';
-import {inspectWorkbook,generateWorkbook,nextPeriod,todayKST,displayDate,positiveNumber} from './excel.js?v=20261127-1';
+import {nextFridayAfter} from './daily-rollover.js?v=20261224-1';
+import {inspectWorkbook,generateWorkbook,nextPeriod,todayKST,displayDate,positiveNumber} from './excel.js?v=20261224-1';
 const $=id=>document.getElementById(id);
 let model=null,source=null,fileName='',loading=false,resultURL=null;
 const fields={mobis:'mobis-price',hunesion:'hunesion-price',hyundai:'hyundai-price',eur:'eur-rate',gbp:'gbp-rate'};
@@ -29,7 +29,7 @@ async function generate(){
  if(!model||!source)throw Error('지난 보고서 파일을 먼저 선택하세요.');
  clearDownload();const inputs=readInputs();for(const [name] of Object.entries(fields))positiveNumber(inputs[name],labels[name]);nextPeriod(model,source,inputs.endDate);
  loading=true;$('generate').disabled=true;$('generate').textContent='엑셀 생성 중…';status('주간표와 일일표를 이월하고 날짜·잔액 수식을 준비하고 있습니다.');
- try{const result=await generateWorkbook(model,source,inputs);const blob=new Blob([result.buffer],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});resultURL=URL.createObjectURL(blob);const link=$('download-again');link.href=resultURL;link.download=fileName.replace(/\.xlsx$/i,'')+'_'+result.name.replaceAll(' ','')+'.xlsx';link.hidden=false;link.click();status(`${result.name} 주간표와 ${result.daily.name} 일일표를 추가했습니다. 일일 입출금 내역은 비우고, 마지막 가용잔액을 이월해 ${result.daily.days.length}개 날짜 구간의 잔액을 자동 연결했습니다.`,'success');return {sheet:result.name,dailySheet:result.daily.name,start:result.start,end:result.end,download:link.download};}
+ try{const result=await generateWorkbook(model,source,inputs);const blob=new Blob([result.buffer],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});resultURL=URL.createObjectURL(blob);const link=$('download-again');link.href=resultURL;link.download=fileName.replace(/\.xlsx$/i,'')+'_'+result.name.replaceAll(' ','')+'.xlsx';link.hidden=false;link.click();status(`${result.daily.warnings?.length?'기존 양식 검증 경고: '+result.daily.warnings.join(' / ')+' — 새 일일표에서는 출금 구간 및 소계 수식을 정상화했습니다. ':''}${result.name} 주간표와 ${result.daily.name} 일일표를 추가했습니다. 일일 입출금 내역·소계·잔액을 재검증했습니다. ${result.daily.days.length}개 날짜 구간의 잔액을 자동 연결했습니다.`,result.daily.warnings?.length?'warning':'success');return {sheet:result.name,dailySheet:result.daily.name,start:result.start,end:result.end,download:link.download};}
  finally{loading=false;$('generate').disabled=!validateInputs();$('generate').textContent='새 엑셀 생성하고 다운로드';}
 }
 $('report-form').addEventListener('submit',async event=>{event.preventDefault();try{await generate();}catch(error){status(error.message,'error');}});

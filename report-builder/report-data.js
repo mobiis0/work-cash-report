@@ -1,6 +1,7 @@
+import {resolveDailyBlock,validateDailyBlock} from '../daily-validation.js?v=20261224-1';
 import {discoverWeeklyLayout} from '../weekly-layout.js?v=20261127-1';
 import {historyForPeriod} from './print-report.js?v=20261127-1';
-import {inspectWorkbook as inspectExcelWorkbook,readWorkbookSheet} from '../excel.js?v=20261127-1';
+import {inspectWorkbook as inspectExcelWorkbook,readWorkbookSheet} from '../excel.js?v=20261224-1';
 export async function inspectWorkbook(buffer){
  const model=await inspectExcelWorkbook(buffer);
  const sheets=await Promise.all(model.sheetNames.map(name=>readWorkbookSheet(model,name)));
@@ -33,29 +34,32 @@ function dateRange(value,year){
  return{start,end};
 }
 export function parseDailyLedger(sheet,report){
- const v=sheet.value,days=[],merged=new Set(sheet.mergedRanges||[]);
- let day=null,direction=null;
+ const v=sheet.value,days=[],warnings=[],errors=[];
  const rowNumbers=[...new Set([...sheet.cells.keys()].map(ref=>+ref.match(/\d+$/)[0]))].sort((a,b)=>a-b);
- for(const r of rowNumbers){
-  const dr=dateRange(v(`B${r}`),report.end.slice(0,4));if(dr){day={...dr,columns:[],entries:{in:[],out:[]},summaries:{},source:`${sheet.name}!B${r}`};days.push(day);direction=null;continue;}
-  if(!day)continue;
-  const label=compact(v(`B${r}`));if(label==='입금'||label==='출금')direction=label==='입금'?'in':'out';
-  if(compact(v(`C${r}`))==='내용'){
-   day.columns=[...sheet.cells.keys()].filter(ref=>+ref.match(/\d+$/)[0]===r&&columnNumber(ref.replace(/\d+$/,''))>=5).map(ref=>({col:ref.replace(/\d+$/,''),label:String(v(ref)??'').trim()})).filter(h=>h.label).sort((a,b)=>columnNumber(a.col)-columnNumber(b.col)).map(h=>({...h,currency:/유로|EUR/i.test(h.label)?'EUR':/파운드|GBP/i.test(h.label)?'GBP':'KRW',total:compact(h.label)==='합계'}));
-   continue;
+ const dates=rowNumbers.flatMap(row=>{const dr=dateRange(v('B'+row),report.end.slice(0,4));return dr?[{...dr,row}]:[];});
+ for(let i=0;i<dates.length;i++){
+  const date=dates[i];if(date.end<report.start||date.start>report.end)continue;
+  const limit=dates[i+1]?.row??Infinity,rows=rowNumbers.filter(r=>r>date.row&&r<limit);
+  const header=rows.find(r=>compact(v('C'+r))==='내용'&&compact(v('B'+r))==='입금');
+  if(!header)continue;
+  const marker=rows.find(r=>compact(v('B'+r))==='출금');
+  const opening=rows.find(r=>compact(v('C'+r))==='전일잔액'),closing=rows.find(r=>/^당일잔액/.test(compact(v('C'+r))));
+  const columns=[...sheet.cells.keys()].filter(ref=>+ref.match(/\d+$/)[0]===header&&columnNumber(ref.replace(/\d+$/,''))>=5).map(ref=>({col:ref.replace(/\d+$/,''),label:String(v(ref)??'').trim()})).filter(h=>h.label).sort((a,b)=>columnNumber(a.col)-columnNumber(b.col)).map(h=>({...h,currency:/유로|EUR/i.test(h.label)?'EUR':/파운드|GBP/i.test(h.label)?'GBP':'KRW',total:compact(h.label)==='합계'}));
+  if(!opening||!closing||!columns.length||columns.filter(c=>c.total).length!==1){errors.push(sheet.name+'!B'+date.row+': 입출금 표의 열 또는 잔액 행을 확인하세요.');continue;}
+  const b=resolveDailyBlock(sheet,{header,opening,closing,outgoing:marker,columns,dateRow:date.row,limit});
+  warnings.push(...b.warnings);errors.push(...b.errors);if(b.errors.length)continue;
+  const checks=validateDailyBlock(sheet,b);warnings.push(...checks.warnings);errors.push(...checks.errors);
+  const day={start:date.start,end:date.end,columns,entries:{in:[],out:[]},summaries:{},source:sheet.name+'!B'+date.row};
+  const amounts=r=>Object.fromEntries(columns.map(h=>[h.col,num(v(h.col+r))]));
+  for(const [direction,start,end] of [['in',header+1,b.inSubtotal-1],['out',b.outgoing,b.outSubtotal-1]])for(let r=start;r<=end;r++){
+   const who=String(v('C'+r)??'').trim(),description=String(v('D'+r)??'').trim(),a=amounts(r);
+   if(!who&&!description&&!Object.values(a).some(n=>n!==null&&n!==0))continue;
+   day.entries[direction].push({counterparty:who,description,amounts:a,source:sheet.name+'!C'+r+':N'+r,row:r});
   }
-  if(!day.columns.length)continue;
-  const who=String(v(`C${r}`)??'').trim(),description=String(v(`D${r}`)??'').trim();
-  const amounts=Object.fromEntries(day.columns.map(h=>[h.col,num(v(`${h.col}${r}`))]));
-  const kind=compact(who);
-  let summary=kind==='소계'?(direction==='in'?'income':'outcome'):kind==='합계'?'net':kind==='전일잔액'?'opening':/^당일잔액/.test(kind)?'closing':null;
-  // In this template C:D is merged for subtotal/balance rows, including a subtotal whose label was left blank.
-  if(!who&&!description&&direction&&merged.has(`C${r}:D${r}`)&&Object.values(amounts).some(n=>n!==null))summary=direction==='in'?'income':'outcome';
-  if(summary){day.summaries[summary]={label:who||'소계',amounts,source:`${sheet.name}!C${r}:N${r}`};continue;}
-  if(!direction||(!who&&!description&&!Object.values(amounts).some(n=>n!==null&&n!==0)))continue;
-  day.entries[direction].push({counterparty:who,description,amounts,source:`${sheet.name}!C${r}:N${r}`,row:r});
+  for(const [kind,r,label] of [['income',b.inSubtotal,'소계'],['outcome',b.outSubtotal,'소계'],['net',b.net,'합계'],['opening',b.opening,'전일잔액'],['closing',b.closing,'당일잔액']])day.summaries[kind]={label:String(v('C'+r)||label),amounts:amounts(r),source:sheet.name+'!C'+r+':N'+r};
+  days.push(day);
  }
- return{sheet:sheet.name,days:days.filter(d=>d.end>=report.start&&d.start<=report.end)};
+ return {sheet:sheet.name,days,warnings:[...new Set(warnings)],errors:[...new Set(errors)]};
 }
 export async function readDailyLedger(model,sheetName,report){
  return sheetName?parseDailyLedger(await readWorkbookSheet(model,sheetName),report):{sheet:'',days:[]};
@@ -84,6 +88,18 @@ function narrative(top,direction){
  if(sales.length){const companies=[...new Set(sales.map(t=>t.counterparty).filter(Boolean))];return`금주에는 ${companies.join('·')}에서 매출대금 입금이 있었습니다.`;}
  if(/이자/.test(top[0].description+' '+top[0].counterparty))return'금주에는 결산이자 입금이 있었습니다.';
  return`금주의 가장 큰 입금 항목은 ${top[0].description||'기타 입금'}입니다.`;
+}
+function validateWeeklyDaily(rows,ledger,transactions,period){
+ const key=(currency,b)=>currency==='KRW'?currency+':'+bank(b):currency;
+ const totals=new Map();
+ const get=k=>{if(!totals.has(k))totals.set(k,{weekly:{in:0,out:0},daily:{in:0,out:0}});return totals.get(k);};
+ for(const row of rows){const t=get(key(row.currency,row.bank));for(const d of ['in','out'])t.weekly[d]+=row[d];}
+ for(const tx of transactions)get(key(tx.currency,tx.bank)).daily[tx.direction]+=tx.amount;
+ const errors=[];
+ if(period){let expected=period.start;for(const day of ledger.days){if(day.start!==expected||day.end<day.start||day.end>period.end)errors.push(day.source+': 일일 보고기간 누락 또는 중복 (예상 시작일 '+expected+')');const next=new Date(day.end+'T00:00:00Z');next.setUTCDate(next.getUTCDate()+1);expected=next.toISOString().slice(0,10);}const after=new Date(period.end+'T00:00:00Z');after.setUTCDate(after.getUTCDate()+1);if(expected!==after.toISOString().slice(0,10))errors.push('일일내역의 마지막 날짜가 주간 보고기간과 일치하지 않습니다.');}
+ for(const [k,t] of totals)for(const d of ['in','out'])if(Math.abs(t.weekly[d]-t.daily[d])>=.02)errors.push(k+' '+(d==='in'?'입금':'출금')+': 주간표 '+money(t.weekly[d],k.split(':')[0])+', 일일내역 '+money(t.daily[d],k.split(':')[0]));
+ for(let i=1;i<ledger.days.length;i++){const prev=ledger.days[i-1],day=ledger.days[i];for(const h of day.columns){const before=prev.columns.find(c=>c.label===h.label);if(before&&Math.abs(prev.summaries.closing.amounts[before.col]-day.summaries.opening.amounts[h.col])>=.02)errors.push(day.source+' '+h.label+': 전일잔액과 직전 당일잔액 불일치');}}
+ return errors;
 }
 function attachTransactions(rows,transactions,warnings){
  for(const row of rows)for(const direction of ['in','out']){
@@ -172,7 +188,9 @@ export async function buildReport(model,source,{dailySheet='',graphSheet='',file
  const layout=source.layout||discoverWeeklyLayout(source);
  if(!layout)throw Error('계좌·주식·총계의 항목명을 확인할 수 없습니다.');
  const rows=layout.accounts.map(({row:r,currency})=>({id:`account-${r}`,bank:String(v(`B${r}`)??''),type:String(v(`C${r}`)??''),account:accountMask(v(`D${r}`)),previous:number(v(`E${r}`)),in:number(v(`F${r}`)),out:number(v(`G${r}`)),current:number(v(`H${r}`)),note:layout.fx[currency]===r?`${currency} ${rate(number(v('I'+r)))}`:String(v(`I${r}`)??''),currency}));
- const dailyLedger=await readDailyLedger(model,dailySheet,source),transactions=ledgerTransactions(dailyLedger);attachTransactions(rows,transactions,warnings);
+ const dailyLedger=await readDailyLedger(model,dailySheet,source),transactions=ledgerTransactions(dailyLedger);
+ if(dailySheet){const errors=[...(dailyLedger.errors||[])];if(!dailyLedger.days.length)errors.push('보고기간에 해당하는 일일내역 구간을 찾지 못했습니다.');else errors.push(...validateWeeklyDaily(rows,dailyLedger,transactions,source));if(errors.length)throw Error('일일내역 검증 실패 — '+errors.join(' / '));warnings.push(...(dailyLedger.warnings||[]));}else warnings.push('일일시트가 선택되지 않아 거래 내역을 검증하지 못했습니다.');
+ attachTransactions(rows,transactions,warnings);
  if(dailySheet&&!dailyLedger.days.length)warnings.push('보고기간에 해당하는 일일내역 구간을 찾지 못했습니다. 일일 시트와 날짜를 확인하세요.');
  const stocks=layout.stocks.map(r=>({name:String(v(`B${r}`)??''),broker:String(v(`C${r}`)??''),quantity:num(v(`D${r}`)),price:num(v(`E${r}`)),previous:number(v(`F${r}`)),current:number(v(`G${r}`)),change:number(v(`H${r}`)),note:String(v(`I${r}`)??'')}));
  const summary=categories.map((key,i)=>{const r=layout.summary[key];return{key,label:['현금','외화','주식','자산 총계'][i],previous:number(v(`E${r}`)),current:number(v(`F${r}`)),change:number(v(`G${r}`))};});

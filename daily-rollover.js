@@ -1,3 +1,4 @@
+import {resolveDailyBlock,validateDailyBlock} from './daily-validation.js?v=20261224-1';
 // Prepare a fresh daily ledger inside the original OOXML package.
 const S='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const R='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -36,9 +37,13 @@ export function nextDailyPeriods(start,end){
  }
  return periods;
 }
-function sheetModel(doc,strings){
+function sheetModel(doc,strings,name='일일표'){
  const cells=new Map(all(doc,'c').map(c=>[c.getAttribute('r'),c]));
  const value=ref=>{const c=cells.get(ref);if(!c)return null;const t=c.getAttribute('t'),v=direct(c,'v');if(t==='s')return strings[Number(v?.textContent)];if(t==='inlineStr')return all(c,'t').map(x=>x.textContent).join('');if(t==='str'||t==='e')return v?.textContent??'';return v&&v.textContent!==''?Number(v.textContent):null;};
+ const formula=ref=>{const c=cells.get(ref);return c?direct(c,'f')?.textContent:null;};
+ const mergedRanges=all(doc,'mergeCell').map(c=>c.getAttribute('ref'));
+ const sheet={name,value,formula,mergedRanges};
+ const errors=[],warnings=[];
  const dates=all(doc,'row').map(row=>+row.getAttribute('r')).flatMap(row=>{const period=dailyDateRange(value('B'+row));return period?[{...period,row}]:[];});
  const blocks=dates.map((date,i)=>{
   const limit=dates[i+1]?.row??Infinity;
@@ -47,12 +52,15 @@ function sheetModel(doc,strings){
   const outgoing=rows.find(r=>compact(value('B'+r))==='출금');
   const opening=rows.find(r=>compact(value('C'+r))==='전일잔액');
   const closing=rows.find(r=>/^당일잔액/.test(compact(value('C'+r))));
-  if(!header||!outgoing||!opening||!closing||!(header<outgoing&&outgoing<opening-2&&opening<closing))return null;
+  if(!header||!opening||!closing){errors.push(name+'!B'+date.row+': 입금 헤더 또는 잔액 행을 찾지 못했습니다.');return null;}
   const columns=all(doc,'c').filter(c=>+c.getAttribute('r').match(/\d+$/)[0]===header).map(c=>c.getAttribute('r').replace(/\d+$/,'')).filter(col=>col!=='B'&&col!=='C'&&col!=='D'&&compact(value(col+header))).map(col=>({col,label:compact(value(col+header)),total:compact(value(col+header))==='합계'}));
-  if(!columns.length||columns.filter(c=>c.total).length!==1)return null;
-  return{...date,header,outgoing,opening,closing,inSubtotal:outgoing-1,outSubtotal:opening-2,net:opening-1,columns};
+  if(!columns.length||columns.filter(c=>c.total).length!==1){errors.push(name+'!B'+date.row+': 은행 열을 확인하세요.');return null;}
+  const b=resolveDailyBlock(sheet,{header,opening,closing,outgoing,columns,dateRow:date.row,limit});
+  errors.push(...b.errors);warnings.push(...b.warnings);if(b.errors.length)return null;
+  const checked=validateDailyBlock(sheet,b);errors.push(...checked.errors);warnings.push(...checked.warnings);
+  return {...date,...b,marker:outgoing||b.outgoing};
  });
- return{cells,value,blocks:blocks.every(Boolean)?blocks:[]};
+ return{cells,value,blocks:blocks.every(Boolean)?blocks:[],errors:[...new Set(errors)],warnings:[...new Set(warnings)],lastDate:dates.at(-1)?.end};
 }
 function setCell(doc,cells,address,value,formula){
  let c=cells.get(address);
@@ -63,14 +71,16 @@ function setCell(doc,cells,address,value,formula){
  else if(value!==null){if(!Number.isFinite(value))throw Error('일일자금일보 잔액이 올바르지 않습니다.');add(doc,c,S,'v').textContent=String(value);}
 }
 export async function addDailyWorksheet({model,source,dates,zip,workbook,rels,contentTypes}){
- const candidates=[];
+ const candidates=[],invalid=[];
  for(const sheet of all(model.workbook,'sheet')){
   const rel=all(model.rels,'Relationship',P).find(r=>r.getAttribute('Id')===sheet.getAttributeNS(R,'id'));if(!rel)continue;
   const path=resolve('xl/workbook.xml',rel.getAttribute('Target'));if(model.reports.some(report=>report.path===path))continue;
-  const doc=parse(await model.read(path)),ledger=sheetModel(doc,model.strings);
-  if(!ledger.blocks.length)continue;
+  const doc=parse(await model.read(path)),ledger=sheetModel(doc,model.strings,sheet.getAttribute('name'));
+  if(ledger.lastDate===source.end&&ledger.errors.length)invalid.push(...ledger.errors);
+  if(!ledger.blocks.length||ledger.errors.length)continue;
   const last=ledger.blocks.at(-1);if(last.end===source.end)candidates.push({name:sheet.getAttribute('name'),path,doc,...ledger});
  }
+ if(!candidates.length&&invalid.length)throw Error('이전 일일표 검증 실패 — '+invalid.join(' / '));
  if(!candidates.length)throw Error(`${source.end}에 끝나는 일일자금일보가 없습니다. 주간표와 같은 주의 일일내역이 있는 파일을 선택하세요.`);
  candidates.sort((a,b)=>Number(b.blocks[0].start===source.start)-Number(a.blocks[0].start===source.start));
  const template=candidates[0],last=template.blocks.at(-1),initial=new Map();
@@ -90,8 +100,10 @@ export async function addDailyWorksheet({model,source,dates,zip,workbook,rels,co
    for(const cell of all(row,'c')){cell.setAttribute('r',shift(cell.getAttribute('r'),offset));const f=direct(cell,'f');if(f)cell.removeChild(f);}
    data.appendChild(row);
   }
-  for(const ref of merges){const rows=ref.match(/\d+/g).map(Number);if(Math.min(...rows)>=block.row&&Math.max(...rows)<=block.closing)addMerge(shift(ref,offset));}
-  const moved={...block,...periods[i]};for(const key of ['row','header','outgoing','opening','closing','inSubtotal','outSubtotal','net'])moved[key]+=offset;
+  for(const ref of merges){const rows=ref.match(/\d+/g).map(Number);if(Math.min(...rows)<block.row||Math.max(...rows)>block.closing)continue;const belongsToFlow=/^B\d+:B\d+$/.test(ref)&&rows[0]>=block.header&&rows[1]<=block.outSubtotal;if(!belongsToFlow)addMerge(shift(ref,offset));}
+  if(block.header<block.inSubtotal)addMerge('B'+(block.header+offset)+':B'+(block.inSubtotal+offset));
+  if(block.outgoing<block.outSubtotal)addMerge('B'+(block.outgoing+offset)+':B'+(block.outSubtotal+offset));
+  const moved={...block,...periods[i]};for(const key of ['row','header','outgoing','opening','closing','inSubtotal','outSubtotal','net','marker'])moved[key]+=offset;
   blocks.push(moved);cursor=moved.closing+2;
  }
  if(mergeContainer)mergeContainer.setAttribute('count',all(mergeContainer,'mergeCell').length);
@@ -102,6 +114,8 @@ export async function addDailyWorksheet({model,source,dates,zip,workbook,rels,co
  const set=(ref,value,formula)=>setCell(doc,cells,ref,value,formula);
  for(let i=0;i<blocks.length;i++){
   const b=blocks[i],previous=blocks[i-1];
+  for(let r=b.header;r<=b.outSubtotal;r++){if(r===b.header)continue;set('B'+r,null);}
+  const markerStyle=cells.get('B'+b.marker)?.getAttribute('s');set('B'+b.outgoing,'출금');if(markerStyle)cells.get('B'+b.outgoing).setAttribute('s',markerStyle);
   set('B'+b.row,b.start===b.end?b.start:`${b.start} ~ ${b.end.slice(0,7)===b.start.slice(0,7)?b.end.slice(8):b.end}`);
   for(const [start,end] of [[b.header+1,b.inSubtotal-1],[b.outgoing,b.outSubtotal-1]])for(let r=start;r<=end;r++){
    for(const c of [...cells.values()].filter(c=>+c.getAttribute('r').match(/\d+$/)[0]===r&&!/^A|^B\d/.test(c.getAttribute('r'))))set(c.getAttribute('r'),null);
@@ -120,6 +134,8 @@ export async function addDailyWorksheet({model,source,dates,zip,workbook,rels,co
   for(const c of [...cells.values()].filter(c=>+c.getAttribute('r').match(/\d+$/)[0]===b.closing&&!b.columns.some(x=>x.col+b.closing===c.getAttribute('r'))&&c.getAttribute('r').replace(/\d+$/,'')==='O'))set(c.getAttribute('r'),null);
  }
  for(const view of all(doc,'sheetView')){view.setAttribute('tabSelected','0');for(const selection of all(view,'selection')){selection.setAttribute('activeCell','C'+(blocks[0].header+1));selection.setAttribute('sqref','C'+(blocks[0].header+1));}}
+ const verified=sheetModel(doc,model.strings,'새 일일표');
+ if(verified.errors.length||verified.blocks.length!==blocks.length||verified.warnings.length)throw Error('새 일일표 생성 검증 실패 — '+[...verified.errors,...verified.warnings].join(' / '));
  const sheets=all(workbook,'sheets')[0],oldSheets=all(workbook,'sheet');let name=`${+dates.end.slice(8)}일일`,counter=2;while(oldSheets.some(s=>s.getAttribute('name')===name))name=`${+dates.end.slice(8)}일일 (${counter++})`;
  let part=1;while(zip.file(`xl/worksheets/sheet${part}.xml`))part++;const path=`xl/worksheets/sheet${part}.xml`;
  let id=1;while(all(rels,'Relationship',P).some(r=>r.getAttribute('Id')===`rId${id}`))id++;
@@ -134,5 +150,5 @@ export async function addDailyWorksheet({model,source,dates,zip,workbook,rels,co
   add(contentTypes,contentTypes.documentElement,C,'Override',{PartName:'/'+newPath,ContentType:'application/vnd.openxmlformats-officedocument.drawing+xml'});
  }zip.file(relPath(path),serialize(sheetRels));}
  zip.file(path,serialize(doc));
- return{name,source:template.name,days:blocks.map(b=>({start:b.start,end:b.end,openingRow:b.opening,closingRow:b.closing})),opening:Object.fromEntries(initial)};
+ return{name,source:template.name,warnings:template.warnings,days:blocks.map(b=>({start:b.start,end:b.end,openingRow:b.opening,closingRow:b.closing})),opening:Object.fromEntries(initial)};
 }
