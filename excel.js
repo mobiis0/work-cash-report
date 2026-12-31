@@ -1,5 +1,5 @@
 import {discoverWeeklyLayout} from './weekly-layout.js?v=20261127-1';
-import {addDailyWorksheet} from './daily-rollover.js?v=20261224-1';
+import {addDailyWorksheet} from './daily-rollover.js?v=20261231-1';
 // Workbook values, formulas and styles remain in their original OOXML package.
 const S='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const R='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -156,3 +156,4 @@ export async function generateWorkbook(model,source,inputs){
  const buffer=await zip.generateAsync({type:'uint8array',compression:'DEFLATE',compressionOptions:{level:6}});
  return {buffer,...dates,daily,carriedCount:carried.length,summary:{previousAssets:number('E'+layout.summary.assets),currentAssets:number('F'+layout.summary.assets),stocks:number('G'+layout.stockTotal),foreignCurrency:number('H'+layout.foreign)}};
 }
+

@@ -1,4 +1,4 @@
-import {resolveDailyBlock,validateDailyBlock} from './daily-validation.js?v=20261224-1';
+import {resolveDailyBlock,validateDailyBlock,translateSharedSubtotal} from './daily-validation.js?v=20261231-1';
 // Prepare a fresh daily ledger inside the original OOXML package.
 const S='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const R='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -40,7 +40,9 @@ export function nextDailyPeriods(start,end){
 function sheetModel(doc,strings,name='일일표'){
  const cells=new Map(all(doc,'c').map(c=>[c.getAttribute('r'),c]));
  const value=ref=>{const c=cells.get(ref);if(!c)return null;const t=c.getAttribute('t'),v=direct(c,'v');if(t==='s')return strings[Number(v?.textContent)];if(t==='inlineStr')return all(c,'t').map(x=>x.textContent).join('');if(t==='str'||t==='e')return v?.textContent??'';return v&&v.textContent!==''?Number(v.textContent):null;};
- const formula=ref=>{const c=cells.get(ref);return c?direct(c,'f')?.textContent:null;};
+ const shared=new Map();
+ for(const [address,c] of cells){const f=direct(c,'f');if(f?.getAttribute('t')==='shared'&&f.textContent)shared.set(f.getAttribute('si'),{address,formula:f.textContent});}
+ const formula=ref=>{const c=cells.get(ref),f=c&&direct(c,'f');if(!f)return null;if(f.textContent)return f.textContent;if(f.getAttribute('t')==='shared'){const master=shared.get(f.getAttribute('si'));if(master)return translateSharedSubtotal(master.formula,master.address,ref);}return null;};
  const mergedRanges=all(doc,'mergeCell').map(c=>c.getAttribute('ref'));
  const sheet={name,value,formula,mergedRanges};
  const errors=[],warnings=[];
@@ -76,11 +78,11 @@ export async function addDailyWorksheet({model,source,dates,zip,workbook,rels,co
   const rel=all(model.rels,'Relationship',P).find(r=>r.getAttribute('Id')===sheet.getAttributeNS(R,'id'));if(!rel)continue;
   const path=resolve('xl/workbook.xml',rel.getAttribute('Target'));if(model.reports.some(report=>report.path===path))continue;
   const doc=parse(await model.read(path)),ledger=sheetModel(doc,model.strings,sheet.getAttribute('name'));
-  if(ledger.lastDate===source.end&&ledger.errors.length)invalid.push(...ledger.errors);
+  if(ledger.lastDate===source.end&&ledger.errors.length)invalid.push(...ledger.errors,...ledger.warnings);
   if(!ledger.blocks.length||ledger.errors.length)continue;
   const last=ledger.blocks.at(-1);if(last.end===source.end)candidates.push({name:sheet.getAttribute('name'),path,doc,...ledger});
  }
- if(!candidates.length&&invalid.length)throw Error('이전 일일표 검증 실패 — '+invalid.join(' / '));
+ if(!candidates.length&&invalid.length)throw Error('이전 일일표 검증 실패 — '+invalid.join('\n\n'));
  if(!candidates.length)throw Error(`${source.end}에 끝나는 일일자금일보가 없습니다. 주간표와 같은 주의 일일내역이 있는 파일을 선택하세요.`);
  candidates.sort((a,b)=>Number(b.blocks[0].start===source.start)-Number(a.blocks[0].start===source.start));
  const template=candidates[0],last=template.blocks.at(-1),initial=new Map();
@@ -152,3 +154,4 @@ export async function addDailyWorksheet({model,source,dates,zip,workbook,rels,co
  zip.file(path,serialize(doc));
  return{name,source:template.name,warnings:template.warnings,days:blocks.map(b=>({start:b.start,end:b.end,openingRow:b.opening,closingRow:b.closing})),opening:Object.fromEntries(initial)};
 }
+
