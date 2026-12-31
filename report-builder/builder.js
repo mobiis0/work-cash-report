@@ -1,6 +1,6 @@
 import {mountEvidenceAttachments} from './evidence.js?v=20261120-1';
 import {loadPublishedReports,mergePublishedHistory} from './history-source.js?v=20261008-4';
-import {inspectWorkbook,selectDailySheet,buildReport,validateReport} from './report-data.js?v=20261224-1';
+import {inspectWorkbook,selectDailySheet,buildReport,validateReport} from './report-data.js?v=20261231-2';
 import {renderReport} from './viewer.js?v=20261127-1';
 const $=id=>document.getElementById(id);
 let model=null,fileName='',report=null,resultURL=null,siteHTML='',cleanup=null,busy=false,loadId=0;
