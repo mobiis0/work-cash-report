@@ -109,7 +109,7 @@ function attachTransactions(rows,transactions,warnings){
   const sum=pool.reduce((s,t)=>s+t.amount,0),matched=active.length===1&&Math.abs(sum-amount)<.02;
   const top=pool.sort((a,b)=>b.amount-a.amount).slice(0,3);
   row.details??={};row.details[direction]={message:pool.length?(matched?'':'은행별 주요 거래: ')+narrative(top,direction):'해당 기간의 주요 거래내역이 없습니다.',matched,total:sum,scope:matched?'주간 금액과 일일내역 합계 일치':pool.length?'은행별 주요 거래':'일일내역 미연결',items:top.map(t=>({label:transactionLabel(t),counterparty:t.counterparty,amount:t.amount,date:t.dateLabel,source:t.source})),count:pool.length};
-  if(!matched)warnings.push(`${row.bank} ${row.type} ${direction==='in'?'입금':'출금'}: 일일내역과 계좌 연결을 확인하세요.`);
+  if(Math.abs(sum-active.reduce((total,r)=>total+r[direction],0))>=.02)warnings.push(`${row.bank} ${row.type} ${direction==='in'?'입금':'출금'}: 일일내역과 계좌 연결을 확인하세요.`);
  }
 }
 function columnNumber(s){return[...s].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0);}
